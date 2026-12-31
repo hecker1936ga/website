@@ -1,47 +1,147 @@
-Microsoft Windows [Version 10.0.26300.10253]
-(c) Microsoft Corporation. All rights reserved.
+const http = require("http");
+const WebSocket = require("ws");
+const { v4: uuidv4 } = require("uuid");
 
-C:\Users\ADMIN\Downloads\website-main>npm install
+const PORT = process.env.PORT || 3000;
 
-up to date, audited 2 packages in 3s
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+  res.end("OK");
+});
 
-found 0 vulnerabilities
+const wss = new WebSocket.Server({ server });
 
-C:\Users\ADMIN\Downloads\website-main>npm start
+function sendJson(ws, payload) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify(payload));
+}
 
-> mc-bridge@1.0.0 start
-> node server.js
+function subscribePlayerMessage(ws) {
+  sendJson(ws, {
+    header: {
+      version: 1,
+      requestId: uuidv4(),
+      messagePurpose: "subscribe",
+      messageType: "commandRequest",
+    },
+    body: {
+      eventName: "PlayerMessage",
+    },
+  });
+}
 
-Listening on 3000
-CONNECTED
-UPGRADE // undefined 13
-CLOSED 1006
-CONNECTED
-UPGRADE // undefined 13
-Terminate batch job (Y/N)? y
+function runMinecraftCommand(ws, commandLine) {
+  sendJson(ws, {
+    header: {
+      version: 1,
+      requestId: uuidv4(),
+      messagePurpose: "commandRequest",
+      messageType: "commandRequest",
+    },
+    body: {
+      version: 1,
+      commandLine,
+      origin: {
+        type: "player",
+      },
+    },
+  });
+}
 
-C:\Users\ADMIN\Downloads\website-main>npm install
+function sanitizeText(input) {
+  return String(input || "")
+    .replace(/["\\\r\n]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+}
 
-up to date, audited 2 packages in 947ms
+function extractChatMessage(rawData) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawData.toString());
+  } catch {
+    return null;
+  }
 
-found 0 vulnerabilities
+  const eventName = parsed?.body?.eventName || parsed?.header?.eventName;
+  if (eventName !== "PlayerMessage") return null;
 
-C:\Users\ADMIN\Downloads\website-main>npm start
+  const props = parsed?.body?.properties || {};
+  const sender = props.Sender ?? parsed?.body?.sender ?? "";
+  const msgType = props.Type ?? parsed?.body?.type ?? "";
+  const message = props.Message ?? parsed?.body?.message ?? "";
 
-> mc-bridge@1.0.0 start
-> node server.js
+  if (sender === "External" || msgType === "say") return null;
+  if (typeof message !== "string") return null;
 
-Listening on 3000
-CONNECTED
-UPGRADE // undefined 13
-MSG {"body":{"statusCode":-2147418107,"statusMessage":"Encrypted session required"},"header":{"messagePurpose":"error","requestId":"c8c39e2b-5a94-4ca1-a0aa-d733c02ad5f5","version":17104896}}
+  return message.trim();
+}
 
-CLOSED 1006
-CONNECTED
-UPGRADE // undefined 13
-MSG {"body":{"message":"hi ","receiver":"","sender":"hellohi234","type":"chat"},"header":{"eventName":"PlayerMessage","messagePurpose":"event","version":17104896}}
+async function lookupWord(ws, rawWord) {
+  const word = sanitizeText(rawWord);
+  if (!word) return;
 
-MSG {"body":{"message":"hello","receiver":"","sender":"hellohi234","type":"chat"},"header":{"eventName":"PlayerMessage","messagePurpose":"event","version":17104896}}
+  try {
+    const url = `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`;
+    const response = await fetch(url);
 
-MSG {"body":{"message":"whastsap","receiver":"","sender":"hellohi234","type":"chat"},"header":{"eventName":"PlayerMessage","messagePurpose":"event","version":17104896}}
+    if (!response.ok) {
+      runMinecraftCommand(ws, `say No definition found for ${word}`);
+      return;
+    }
 
+    const entries = await response.json();
+    const firstMeaning = entries?.[0]?.meanings?.[0];
+    const partOfSpeech = sanitizeText(firstMeaning?.partOfSpeech || "");
+    const definition = sanitizeText(
+      firstMeaning?.definitions?.[0]?.definition || "No definition found."
+    );
+
+    const tag = partOfSpeech ? `[${word} - ${partOfSpeech}]` : `[${word}]`;
+    runMinecraftCommand(ws, `say ${tag} ${definition}`);
+  } catch {
+    runMinecraftCommand(ws, "say Dictionary lookup failed.");
+  }
+}
+
+wss.on("connection", (ws, req) => {
+  console.log("WS client connected:", req.socket.remoteAddress);
+  subscribePlayerMessage(ws);
+
+  ws.on("message", async (rawData) => {
+    const rawStr = rawData.toString();
+    console.log("RECEIVED:", rawStr);
+
+    const chatText = extractChatMessage(rawStr);
+    if (!chatText) return;
+
+    const lower = chatText.toLowerCase();
+
+    if (lower === "!ping") {
+      runMinecraftCommand(ws, "say Pong!");
+      return;
+    }
+
+    if (lower.startsWith("!lookup ")) {
+      await lookupWord(ws, chatText.slice(8));
+      return;
+    }
+
+    if (lower.startsWith("!define ")) {
+      await lookupWord(ws, chatText.slice(8));
+    }
+  });
+
+  ws.on("close", (code, reason) => {
+    console.log("WS closed:", code, reason.toString());
+  });
+
+  ws.on("error", (err) => {
+    console.error("WS error:", err.message);
+  });
+});
+
+server.listen(PORT, () => {
+  console.log(`Server listening on port ${PORT}`);
+});
