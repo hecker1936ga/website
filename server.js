@@ -11,111 +11,118 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocket.Server({ server });
 
-function sendCommand(ws, commandLine) {
-  if (ws.readyState !== WebSocket.OPEN) return;
-  ws.send(
-    JSON.stringify({
-      header: {
-        version: 1,
-        requestId: uuidv4(),
-        messagePurpose: "commandRequest",
-        messageType: "commandRequest",
+function sendJson(ws, data) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(data));
+  }
+}
+
+function subscribeEvent(ws, eventName) {
+  sendJson(ws, {
+    header: {
+      version: 1,
+      requestId: uuidv4(),
+      messagePurpose: "subscribe",
+      messageType: "commandRequest",
+    },
+    body: {
+      eventName,
+    },
+  });
+}
+
+function runCommand(ws, commandLine) {
+  sendJson(ws, {
+    header: {
+      version: 1,
+      requestId: uuidv4(),
+      messagePurpose: "commandRequest",
+      messageType: "commandRequest",
+    },
+    body: {
+      version: 1,
+      commandLine,
+      origin: {
+        type: "player",
       },
-      body: {
-        version: 1,
-        commandLine,
-        origin: { type: "player" },
-      },
-    })
-  );
+    },
+  });
 }
 
-function subscribe(ws, eventName) {
-  if (ws.readyState !== WebSocket.OPEN) return;
-  ws.send(
-    JSON.stringify({
-      header: {
-        version: 1,
-        requestId: uuidv4(),
-        messagePurpose: "subscribe",
-        messageType: "commandRequest",
-      },
-      body: { eventName },
-    })
-  );
+function cleanCommandArg(text) {
+  return String(text)
+    .replace(/["\\\r\n]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
 }
 
-function cleanText(value) {
-  return String(value).replace(/["\\\r\n]/g, " ").trim().slice(0, 180);
-}
-
-function extractChat(payload) {
-  const eventName = payload?.body?.eventName || payload?.header?.eventName;
-  if (eventName !== "PlayerMessage") return null;
-
-  const props = payload?.body?.properties;
-  const sender = props?.Sender ?? payload?.body?.sender ?? "";
-  const message = props?.Message ?? payload?.body?.message ?? "";
-  const msgType = props?.Type ?? payload?.body?.type ?? "chat";
-
-  return { sender, message, msgType };
-}
-
-wss.on("connection", (ws) => {
-  console.log("WS client connected");
-  subscribe(ws, "PlayerMessage");
-  sendCommand(ws, "say Connected! Type !ping or !lookup ocean");
+wss.on("connection", (ws, req) => {
+  console.log("Client connected from:", req.socket.remoteAddress);
+  subscribeEvent(ws, "PlayerMessage");
 
   ws.on("message", async (raw) => {
-    const rawStr = raw.toString();
-    console.log("RECEIVED:", rawStr);
+    const text = raw.toString();
+    console.log("Incoming:", text);
 
-    let payload;
+    let packet;
     try {
-      payload = JSON.parse(rawStr);
+      packet = JSON.parse(text);
     } catch {
       return;
     }
 
-    const chat = extractChat(payload);
-    if (!chat) return;
-    if (chat.sender === "External" || chat.msgType === "say") return;
+    const eventName = packet?.body?.eventName || packet?.header?.eventName;
+    if (eventName !== "PlayerMessage") return;
 
-    const text = typeof chat.message === "string" ? chat.message.trim() : "";
-    if (!text) return;
+    const props = packet?.body?.properties || {};
+    const sender = props.Sender ?? packet?.body?.sender ?? "";
+    const msgType = props.Type ?? packet?.body?.type ?? "";
+    const bodyText = props.Message ?? packet?.body?.message ?? "";
 
-    if (text.toLowerCase() === "!ping") {
-      sendCommand(ws, "say Pong from Render!");
+    if (sender === "External" || msgType === "say") return;
+    if (typeof bodyText !== "string") return;
+
+    const trimmed = bodyText.trim();
+    if (!trimmed) return;
+
+    if (trimmed.toLowerCase() === "!ping") {
+      runCommand(ws, "say Pong!");
       return;
     }
 
-    if (text.toLowerCase().startsWith("!lookup ")) {
-      const query = text.slice(8).trim();
-      if (!query) return;
+    if (trimmed.toLowerCase().startsWith("!lookup ")) {
+      const word = cleanCommandArg(trimmed.slice(8));
+      if (!word) return;
 
       try {
         const res = await fetch(
-          `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(query)}`
+          `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`
         );
         if (!res.ok) {
-          sendCommand(ws, `say No definition found for "${cleanText(query)}".`);
+          runCommand(ws, `say No definition found for ${word}`);
           return;
         }
         const data = await res.json();
-        const definition =
-          data?.[0]?.meanings?.[0]?.definitions?.[0]?.definition || "No definition found.";
-        sendCommand(ws, `say [Web] ${cleanText(definition)}`);
+        const def =
+          data?.[0]?.meanings?.[0]?.definitions?.[0]?.definition ||
+          "No definition found.";
+        runCommand(ws, `say ${word}: ${cleanCommandArg(def)}`);
       } catch {
-        sendCommand(ws, "say Error reaching the internet service.");
+        runCommand(ws, "say Dictionary request failed.");
       }
     }
   });
 
   ws.on("close", (code, reason) => {
-    console.log("WS closed:", code, reason.toString());
+    console.log("Client disconnected:", code, reason.toString());
+  });
+
+  ws.on("error", (err) => {
+    console.log("Socket error:", err.message);
   });
 });
 
 server.listen(PORT, () => {
-  console.log(`Listening on port ${PORT}`);
+  console.log(`Listening on ${PORT}`);
 });
