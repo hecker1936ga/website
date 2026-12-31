@@ -1,12 +1,7 @@
 {
-  "name": "mc-render-dictionary-bridge",
+  "name": "mc-bridge",
   "version": "1.0.0",
   "main": "server.js",
-  "scripts": {
-    "start": "node server.js"
-  },
-  "dependencies": {
-    "uuid": "^11.0.0",
-    "ws": "^8.18.0"
-  }
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "ws": "^8.18.0" }
 }
