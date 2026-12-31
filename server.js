@@ -9,7 +9,31 @@ const server = http.createServer((req, res) => {
   res.end("OK");
 });
 
-const wss = new WebSocket.Server({ server });
+const wss = new WebSocket.Server({
+  server,
+  handleProtocols: (protocols) => {
+    // Echo back whatever subprotocol Minecraft requests, if any
+    for (const p of protocols) {
+      return p;
+    }
+    return false;
+  },
+});
+
+function subscribe(ws, eventName) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  ws.send(
+    JSON.stringify({
+      header: {
+        version: 1,
+        requestId: uuidv4(),
+        messagePurpose: "subscribe",
+        messageType: "commandRequest",
+      },
+      body: { eventName },
+    })
+  );
+}
 
 function sendCommand(ws, commandLine) {
   if (ws.readyState !== WebSocket.OPEN) return;
@@ -30,64 +54,30 @@ function sendCommand(ws, commandLine) {
   );
 }
 
-function subscribe(ws, eventName) {
-  if (ws.readyState !== WebSocket.OPEN) return;
-  ws.send(
-    JSON.stringify({
-      header: {
-        version: 1,
-        requestId: uuidv4(),
-        messagePurpose: "subscribe",
-        messageType: "commandRequest",
-      },
-      body: { eventName },
-    })
-  );
-}
-
-function cleanText(value) {
-  return String(value).replace(/["\\\r\n]/g, " ").trim().slice(0, 180);
-}
-
-wss.on("connection", (ws) => {
+wss.on("connection", (ws, req) => {
+  console.log("WS connected from:", req.socket.remoteAddress);
   subscribe(ws, "PlayerMessage");
-  sendCommand(ws, "say WebSocket connected! Try !lookup ocean");
 
-  ws.on("message", async (raw) => {
-    let payload;
+  ws.on("message", (raw) => {
+    console.log("WS message:", raw.toString());
     try {
-      payload = JSON.parse(raw.toString());
-    } catch {
-      return;
-    }
-
-    const eventName = payload?.body?.eventName;
-    const props = payload?.body?.properties;
-    if (eventName !== "PlayerMessage" || !props) return;
-    if (props.Sender === "External") return;
-
-    const text = typeof props.Message === "string" ? props.Message.trim() : "";
-    if (!text.toLowerCase().startsWith("!lookup ")) return;
-
-    const query = text.slice(8).trim();
-    if (!query) return;
-
-    try {
-      const response = await fetch(
-        `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(query)}`
-      );
-      if (!response.ok) {
-        sendCommand(ws, `say No definition found for "${cleanText(query)}".`);
-        return;
+      const data = JSON.parse(raw.toString());
+      const msg = data?.body?.properties?.Message;
+      const sender = data?.body?.properties?.Sender;
+      if (typeof msg === "string" && sender !== "External" && msg.trim() === "!ping") {
+        sendCommand(ws, "say Pong from Render!");
       }
-
-      const data = await response.json();
-      const definition =
-        data?.[0]?.meanings?.[0]?.definitions?.[0]?.definition || "No definition available.";
-      sendCommand(ws, `say [Web] ${cleanText(definition)}`);
-    } catch {
-      sendCommand(ws, "say Error reaching the internet service.");
+    } catch (e) {
+      console.log("Parse error:", e.message);
     }
+  });
+
+  ws.on("close", (code, reason) => {
+    console.log("WS closed:", code, reason.toString());
+  });
+
+  ws.on("error", (err) => {
+    console.log("WS error:", err.message);
   });
 });
 
