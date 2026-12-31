@@ -1,5 +1,5 @@
 {
-  "name": "mc-render-bridge",
+  "name": "mc-render-dictionary-bridge",
   "version": "1.0.0",
   "main": "server.js",
   "scripts": {
