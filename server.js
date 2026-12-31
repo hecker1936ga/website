@@ -1,161 +1,76 @@
+// npm i ws
 const http = require("http");
-const WebSocket = require("ws");
-const { v4: uuidv4 } = require("uuid");
+const { WebSocketServer } = require("ws");
+const { randomUUID } = require("crypto");
 
 const PORT = process.env.PORT || 3000;
 
 const server = http.createServer((req, res) => {
-  res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-  res.end("OK");
+  res.writeHead(200);
+  res.end("MC bridge running");
 });
 
-const wss = new WebSocket.Server({ noServer: true });
+const wss = new WebSocketServer({ server });
+const rooms = new Map(); // roomId -> Set of {ws, name}
 
-server.on("upgrade", (req, socket, head) => {
-  const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-  const code = reqUrl.pathname.replace(/^\/+/, "");
-
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    ws.sessionCode = code;
-    wss.emit("connection", ws, req);
-  });
+const header = (purpose) => ({
+  version: 1,
+  requestId: randomUUID(),
+  messageType: "commandRequest",
+  messagePurpose: purpose,
 });
-
-function sendJson(ws, payload) {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
-  ws.send(JSON.stringify(payload));
-}
-
-function subscribePlayerMessage(ws) {
-  sendJson(ws, {
-    header: {
-      version: 1,
-      requestId: uuidv4(),
-      messagePurpose: "subscribe",
-      messageType: "commandRequest",
-    },
-    body: {
-      eventName: "PlayerMessage",
-    },
-  });
-}
-
-function runMinecraftCommand(ws, commandLine) {
-  sendJson(ws, {
-    header: {
-      version: 1,
-      requestId: uuidv4(),
-      messagePurpose: "commandRequest",
-      messageType: "commandRequest",
-    },
-    body: {
-      version: 1,
-      commandLine,
-      origin: {
-        type: "player",
-      },
-    },
-  });
-}
-
-function sanitizeSayText(input) {
-  return String(input || "")
-    .replace(/["\\\r\n]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 160);
-}
-
-function extractChatMessage(rawData) {
-  let parsed;
-  try {
-    parsed = JSON.parse(rawData.toString());
-  } catch {
-    return null;
-  }
-
-  const eventName = parsed?.body?.eventName || parsed?.header?.eventName;
-  if (eventName !== "PlayerMessage") return null;
-
-  const props = parsed?.body?.properties || {};
-  const sender = props.Sender ?? parsed?.body?.sender ?? "";
-  const msgType = props.Type ?? parsed?.body?.type ?? "";
-  const message = props.Message ?? parsed?.body?.message ?? "";
-
-  if (sender === "External" || msgType === "say") return null;
-  if (typeof message !== "string") return null;
-
-  return message.trim();
-}
-
-async function lookupWord(ws, rawWord) {
-  const word = sanitizeSayText(rawWord);
-  if (!word) return;
-
-  try {
-    const endpoint = `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`;
-    const response = await fetch(endpoint);
-
-    if (!response.ok) {
-      runMinecraftCommand(ws, `say No definition found for ${word}`);
-      return;
-    }
-
-    const entries = await response.json();
-    const firstMeaning = entries?.[0]?.meanings?.[0];
-    const partOfSpeech = sanitizeSayText(firstMeaning?.partOfSpeech || "");
-    const definition = sanitizeSayText(
-      firstMeaning?.definitions?.[0]?.definition || "No definition found."
-    );
-
-    const prefix = partOfSpeech ? `[${word} - ${partOfSpeech}]` : `[${word}]`;
-    runMinecraftCommand(ws, `say ${prefix} ${definition}`);
-  } catch {
-    runMinecraftCommand(ws, "say Dictionary lookup failed.");
-  }
-}
 
 wss.on("connection", (ws, req) => {
-  console.log("WebSocket connected:", {
-    ip: req.socket.remoteAddress,
-    path: req.url,
-    code: ws.sessionCode || "(none)",
-  });
-  subscribePlayerMessage(ws);
+  const room = (req.url || "/").split("/").filter(Boolean).pop() || "lobby";
+  if (!rooms.has(room)) rooms.set(room, new Set());
+  const client = { ws };
+  rooms.get(room).add(client);
 
-  ws.on("message", async (rawData) => {
-    const rawText = rawData.toString();
-    console.log("Packet:", rawText);
+  ws.isAlive = true;
+  ws.on("pong", () => (ws.isAlive = true));
 
-    const chatText = extractChatMessage(rawText);
-    if (!chatText) return;
+  const run = (target, cmd) =>
+    target.send(JSON.stringify({
+      header: header("commandRequest"),
+      body: { version: 1, commandLine: cmd },
+    }));
 
-    const lower = chatText.toLowerCase();
+  ws.send(JSON.stringify({
+    header: header("subscribe"),
+    body: { eventName: "PlayerMessage" },
+  }));
+  run(ws, "say Connected to the bridge!");
 
-    if (lower === "!ping") {
-      runMinecraftCommand(ws, "say Pong!");
-      return;
+  ws.on("message", (raw) => {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
+    if (msg.header?.eventName !== "PlayerMessage") return;
+
+    const { sender, message, type } = msg.body;
+    if (type !== "chat") return; // ignore command/say echoes (prevents loops)
+
+    // Relay chat to everyone else in the room
+    for (const other of rooms.get(room)) {
+      if (other !== client && other.ws.readyState === 1) {
+        const text = JSON.stringify({ rawtext: [{ text: `§b[${room}] ${sender}: §f${message}` }] });
+        run(other.ws, `tellraw @a ${text}`);
+      }
     }
-
-    if (lower.startsWith("!lookup ")) {
-      await lookupWord(ws, chatText.slice(8));
-      return;
-    }
-
-    if (lower.startsWith("!define ")) {
-      await lookupWord(ws, chatText.slice(8));
-    }
   });
 
-  ws.on("close", (code, reason) => {
-    console.log("WebSocket closed:", code, reason.toString());
-  });
-
-  ws.on("error", (err) => {
-    console.error("WebSocket error:", err.message);
+  ws.on("close", () => {
+    rooms.get(room).delete(client);
+    if (!rooms.get(room).size) rooms.delete(room);
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`Bridge listening on port ${PORT}`);
-});
+// Heartbeat so Render's proxy doesn't kill idle sockets
+setInterval(() => {
+  wss.clients.forEach((ws) => {
+    if (!ws.isAlive) return ws.terminate();
+    ws.isAlive = false;
+    ws.ping();
+  });
+}, 30000);
+
+server.listen(PORT, () => console.log("Listening on", PORT));
