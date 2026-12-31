@@ -5,11 +5,24 @@ const { v4: uuidv4 } = require("uuid");
 const PORT = process.env.PORT || 3000;
 
 const server = http.createServer((req, res) => {
+  console.log("HTTP request:", req.method, req.url);
   res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
   res.end("OK");
 });
 
-const wss = new WebSocket.Server({ server });
+const wss = new WebSocket.Server({ noServer: true });
+
+server.on("upgrade", (req, socket, head) => {
+  console.log("WS upgrade attempt:", {
+    url: req.url,
+    protocol: req.headers["sec-websocket-protocol"] || "(none)",
+    ip: req.socket.remoteAddress,
+  });
+
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    wss.emit("connection", ws, req);
+  });
+});
 
 function sendJson(ws, payload) {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -106,12 +119,12 @@ async function lookupWord(ws, rawWord) {
 }
 
 wss.on("connection", (ws, req) => {
-  console.log("WS client connected:", req.socket.remoteAddress);
+  console.log("WS connected:", req.socket.remoteAddress);
   subscribePlayerMessage(ws);
 
   ws.on("message", async (rawData) => {
     const rawStr = rawData.toString();
-    console.log("RECEIVED:", rawStr);
+    console.log("WS packet:", rawStr);
 
     const chatText = extractChatMessage(rawStr);
     if (!chatText) return;
@@ -123,12 +136,7 @@ wss.on("connection", (ws, req) => {
       return;
     }
 
-    if (lower.startsWith("!lookup ")) {
-      await lookupWord(ws, chatText.slice(8));
-      return;
-    }
-
-    if (lower.startsWith("!define ")) {
+    if (lower.startsWith("!lookup ") || lower.startsWith("!define ")) {
       await lookupWord(ws, chatText.slice(8));
     }
   });
