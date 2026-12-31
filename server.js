@@ -73,4 +73,12 @@ setInterval(() => {
   });
 }, 30000);
 
+// ---- Debug logging (remove once /connect works) ----
+server.on("upgrade", (req) => {
+  console.log("UPGRADE", req.url, req.headers["user-agent"], req.headers["sec-websocket-version"]);
+});
+wss.on("wsClientError", (err) => console.log("WS CLIENT ERROR", err.message));
+wss.on("connection", () => console.log("CONNECTED"));
+// ----------------------------------------------------
+
 server.listen(PORT, () => console.log("Listening on", PORT));
