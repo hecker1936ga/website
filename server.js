@@ -9,7 +9,17 @@ const server = http.createServer((req, res) => {
   res.end("OK");
 });
 
-const wss = new WebSocket.Server({ server });
+const wss = new WebSocket.Server({ noServer: true });
+
+server.on("upgrade", (req, socket, head) => {
+  const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  const code = reqUrl.pathname.replace(/^\/+/, "");
+
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    ws.sessionCode = code;
+    wss.emit("connection", ws, req);
+  });
+});
 
 function sendJson(ws, payload) {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -106,7 +116,11 @@ async function lookupWord(ws, rawWord) {
 }
 
 wss.on("connection", (ws, req) => {
-  console.log("WebSocket connected from:", req.socket.remoteAddress);
+  console.log("WebSocket connected:", {
+    ip: req.socket.remoteAddress,
+    path: req.url,
+    code: ws.sessionCode || "(none)",
+  });
   subscribePlayerMessage(ws);
 
   ws.on("message", async (rawData) => {
