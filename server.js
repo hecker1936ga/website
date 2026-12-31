@@ -1,84 +1,47 @@
-// npm i ws
-const http = require("http");
-const { WebSocketServer } = require("ws");
-const { randomUUID } = require("crypto");
+Microsoft Windows [Version 10.0.26300.10253]
+(c) Microsoft Corporation. All rights reserved.
 
-const PORT = process.env.PORT || 3000;
+C:\Users\ADMIN\Downloads\website-main>npm install
 
-const server = http.createServer((req, res) => {
-  res.writeHead(200);
-  res.end("MC bridge running");
-});
+up to date, audited 2 packages in 3s
 
-const wss = new WebSocketServer({ server });
-const rooms = new Map(); // roomId -> Set of {ws, name}
+found 0 vulnerabilities
 
-const header = (purpose) => ({
-  version: 1,
-  requestId: randomUUID(),
-  messageType: "commandRequest",
-  messagePurpose: purpose,
-});
+C:\Users\ADMIN\Downloads\website-main>npm start
 
-wss.on("connection", (ws, req) => {
-  const room = (req.url || "/").split("/").filter(Boolean).pop() || "lobby";
-  if (!rooms.has(room)) rooms.set(room, new Set());
-  const client = { ws };
-  rooms.get(room).add(client);
+> mc-bridge@1.0.0 start
+> node server.js
 
-  ws.isAlive = true;
-  ws.on("pong", () => (ws.isAlive = true));
+Listening on 3000
+CONNECTED
+UPGRADE // undefined 13
+CLOSED 1006
+CONNECTED
+UPGRADE // undefined 13
+Terminate batch job (Y/N)? y
 
-  const run = (target, cmd) =>
-    target.send(JSON.stringify({
-      header: header("commandRequest"),
-      body: { version: 1, commandLine: cmd },
-    }));
+C:\Users\ADMIN\Downloads\website-main>npm install
 
-  ws.send(JSON.stringify({
-    header: header("subscribe"),
-    body: { eventName: "PlayerMessage" },
-  }));
-  run(ws, "say Connected to the bridge!");
+up to date, audited 2 packages in 947ms
 
-  ws.on("message", (raw) => {
-    let msg;
-    try { msg = JSON.parse(raw); } catch { return; }
-    if (msg.header?.eventName !== "PlayerMessage") return;
+found 0 vulnerabilities
 
-    const { sender, message, type } = msg.body;
-    if (type !== "chat") return; // ignore command/say echoes (prevents loops)
+C:\Users\ADMIN\Downloads\website-main>npm start
 
-    // Relay chat to everyone else in the room
-    for (const other of rooms.get(room)) {
-      if (other !== client && other.ws.readyState === 1) {
-        const text = JSON.stringify({ rawtext: [{ text: `§b[${room}] ${sender}: §f${message}` }] });
-        run(other.ws, `tellraw @a ${text}`);
-      }
-    }
-  });
+> mc-bridge@1.0.0 start
+> node server.js
 
-  ws.on("close", () => {
-    rooms.get(room).delete(client);
-    if (!rooms.get(room).size) rooms.delete(room);
-  });
-});
+Listening on 3000
+CONNECTED
+UPGRADE // undefined 13
+MSG {"body":{"statusCode":-2147418107,"statusMessage":"Encrypted session required"},"header":{"messagePurpose":"error","requestId":"c8c39e2b-5a94-4ca1-a0aa-d733c02ad5f5","version":17104896}}
 
-// Heartbeat so Render's proxy doesn't kill idle sockets
-setInterval(() => {
-  wss.clients.forEach((ws) => {
-    if (!ws.isAlive) return ws.terminate();
-    ws.isAlive = false;
-    ws.ping();
-  });
-}, 30000);
+CLOSED 1006
+CONNECTED
+UPGRADE // undefined 13
+MSG {"body":{"message":"hi ","receiver":"","sender":"hellohi234","type":"chat"},"header":{"eventName":"PlayerMessage","messagePurpose":"event","version":17104896}}
 
-// ---- Debug logging (remove once /connect works) ----
-server.on("upgrade", (req) => {
-  console.log("UPGRADE", req.url, req.headers["user-agent"], req.headers["sec-websocket-version"]);
-});
-wss.on("wsClientError", (err) => console.log("WS CLIENT ERROR", err.message));
-wss.on("connection", () => console.log("CONNECTED"));
-// ----------------------------------------------------
+MSG {"body":{"message":"hello","receiver":"","sender":"hellohi234","type":"chat"},"header":{"eventName":"PlayerMessage","messagePurpose":"event","version":17104896}}
 
-server.listen(PORT, () => console.log("Listening on", PORT));
+MSG {"body":{"message":"whastsap","receiver":"","sender":"hellohi234","type":"chat"},"header":{"eventName":"PlayerMessage","messagePurpose":"event","version":17104896}}
+
