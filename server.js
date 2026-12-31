@@ -1,155 +1,76 @@
 const http = require("http");
+const crypto = require("crypto");
 const WebSocket = require("ws");
-const { v4: uuidv4 } = require("uuid");
 
-const PORT = process.env.PORT || 3000;
-
+const PORT = process.env.PORT || 10000;
 const server = http.createServer((req, res) => {
-  console.log("HTTP request:", req.method, req.url);
-  res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-  res.end("OK");
+  res.writeHead(200, { "Content-Type": "text/plain" });
+  res.end("Minecraft Bedrock WebSocket bridge is running.");
 });
 
-const wss = new WebSocket.Server({ noServer: true });
+const wss = new WebSocket.Server({ server, path: "/ws" });
 
-server.on("upgrade", (req, socket, head) => {
-  console.log("WS upgrade attempt:", {
-    url: req.url,
-    protocol: req.headers["sec-websocket-protocol"] || "(none)",
-    ip: req.socket.remoteAddress,
-  });
-
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    wss.emit("connection", ws, req);
-  });
-});
-
-function sendJson(ws, payload) {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
-  ws.send(JSON.stringify(payload));
-}
-
-function subscribePlayerMessage(ws) {
-  sendJson(ws, {
+function sendCommand(socket, commandLine) {
+  const packet = {
     header: {
       version: 1,
-      requestId: uuidv4(),
-      messagePurpose: "subscribe",
-      messageType: "commandRequest",
-    },
-    body: {
-      eventName: "PlayerMessage",
-    },
-  });
-}
-
-function runMinecraftCommand(ws, commandLine) {
-  sendJson(ws, {
-    header: {
-      version: 1,
-      requestId: uuidv4(),
+      requestId: crypto.randomUUID(),
       messagePurpose: "commandRequest",
       messageType: "commandRequest",
     },
     body: {
-      version: 1,
+      origin: { type: "player" },
       commandLine,
-      origin: {
-        type: "player",
-      },
+      version: 1,
     },
-  });
+  };
+  socket.send(JSON.stringify(packet));
 }
 
-function sanitizeText(input) {
-  return String(input || "")
-    .replace(/["\\\r\n]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 160);
-}
+wss.on("connection", (socket) => {
+  console.log("Bedrock client connected");
 
-function extractChatMessage(rawData) {
-  let parsed;
-  try {
-    parsed = JSON.parse(rawData.toString());
-  } catch {
-    return null;
-  }
+  // Subscribe to player chat messages
+  socket.send(
+    JSON.stringify({
+      header: {
+        version: 1,
+        requestId: crypto.randomUUID(),
+        messagePurpose: "subscribe",
+        messageType: "commandRequest",
+      },
+      body: { eventName: "PlayerMessage" },
+    })
+  );
 
-  const eventName = parsed?.body?.eventName || parsed?.header?.eventName;
-  if (eventName !== "PlayerMessage") return null;
+  sendCommand(socket, 'tellraw @a {"rawtext":[{"text":"§aConnected to Render Web bridge! Type !fetch <url>"}]}');
 
-  const props = parsed?.body?.properties || {};
-  const sender = props.Sender ?? parsed?.body?.sender ?? "";
-  const msgType = props.Type ?? parsed?.body?.type ?? "";
-  const message = props.Message ?? parsed?.body?.message ?? "";
-
-  if (sender === "External" || msgType === "say") return null;
-  if (typeof message !== "string") return null;
-
-  return message.trim();
-}
-
-async function lookupWord(ws, rawWord) {
-  const word = sanitizeText(rawWord);
-  if (!word) return;
-
-  try {
-    const url = `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`;
-    const response = await fetch(url);
-
-    if (!response.ok) {
-      runMinecraftCommand(ws, `say No definition found for ${word}`);
+  socket.on("message", async (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
       return;
     }
 
-    const entries = await response.json();
-    const firstMeaning = entries?.[0]?.meanings?.[0];
-    const partOfSpeech = sanitizeText(firstMeaning?.partOfSpeech || "");
-    const definition = sanitizeText(
-      firstMeaning?.definitions?.[0]?.definition || "No definition found."
-    );
-
-    const tag = partOfSpeech ? `[${word} - ${partOfSpeech}]` : `[${word}]`;
-    runMinecraftCommand(ws, `say ${tag} ${definition}`);
-  } catch {
-    runMinecraftCommand(ws, "say Dictionary lookup failed.");
-  }
-}
-
-wss.on("connection", (ws, req) => {
-  console.log("WS connected:", req.socket.remoteAddress);
-  subscribePlayerMessage(ws);
-
-  ws.on("message", async (rawData) => {
-    const rawStr = rawData.toString();
-    console.log("WS packet:", rawStr);
-
-    const chatText = extractChatMessage(rawStr);
-    if (!chatText) return;
-
-    const lower = chatText.toLowerCase();
-
-    if (lower === "!ping") {
-      runMinecraftCommand(ws, "say Pong!");
-      return;
+    if (msg?.body?.eventName === "PlayerMessage") {
+      const text = (msg.body.properties?.Message || "").trim();
+      if (text.startsWith("!fetch ")) {
+        const url = text.slice(7).trim();
+        try {
+          const res = await fetch(url);
+          const html = await res.text();
+          const plain = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+          const snippet = plain.slice(0, 220).replace(/"/g, '\\"');
+          sendCommand(socket, `tellraw @a {"rawtext":[{"text":"§eWeb: §f${snippet || "No text found."}"}]}`);
+        } catch (err) {
+          sendCommand(socket, `tellraw @a {"rawtext":[{"text":"§cFetch failed: ${err.message}"}]}`);
+        }
+      }
     }
-
-    if (lower.startsWith("!lookup ") || lower.startsWith("!define ")) {
-      await lookupWord(ws, chatText.slice(8));
-    }
-  });
-
-  ws.on("close", (code, reason) => {
-    console.log("WS closed:", code, reason.toString());
-  });
-
-  ws.on("error", (err) => {
-    console.error("WS error:", err.message);
   });
 });
 
 server.listen(PORT, () => {
-  console.log(`Server listening on port ${PORT}`);
+  console.log(`Listening on port ${PORT}`);
 });
