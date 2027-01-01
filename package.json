@@ -1,13 +1,15 @@
 {
-  "name": "mc-dictionary-bridge",
+  "name": "mc-bridge",
   "version": "1.0.0",
-  "description": "WebSocket dictionary command bridge for Minecraft Bedrock",
+  "description": "Minecraft Bedrock /connect WebSocket bridge with !web and !wiki commands",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
-    "uuid": "^14.0.3",
-    "ws": "^8.23.4"
+    "ws": "^8.18.0"
   }
 }
